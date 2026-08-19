@@ -6,7 +6,7 @@
 
 1. 建消费记录表（`messageId` 唯一），作为已消费的最终真相
 2. Redis SET NX 作处理中互斥；业务成功后写消费记录，再 ACK
-3. 业务失败：延迟交换机退避重试，次数用尽进 DLQ；重投 Confirm 成功后再 ACK 原消息
+3. 业务失败：TTL 档位队列退避重试，次数用尽进 DLQ；重投 Confirm 成功后再 ACK 原消息
 4. 抢锁失败、重投失败等：`nack(requeue=true)` 回队，不 ACK 丢掉
 
 ## 保证什么

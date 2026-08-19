@@ -44,7 +44,7 @@ public class TransactionMessageCompensator {
             DemoMessage message = transactionMessageService.toDemoMessage(record);
             try {
                 demoMessageProducer.republishForCompensate(message, record.getExchangeName(),
-                        record.getRoutingKey(), record.getDelayMs());
+                        record.getRoutingKey());
             } catch (Exception ex) {
                 transactionMessageService.markCompensateFailed(record.getMessageId(), ex);
             }

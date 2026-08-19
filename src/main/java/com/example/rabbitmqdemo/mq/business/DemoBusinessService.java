@@ -30,6 +30,16 @@ public class DemoBusinessService {
      */
     @Transactional
     public boolean completeBusinessAndSaveOutbox(DemoMessage message, String exchange, String routingKey) {
+        return completeBusinessAndSaveOutbox(message, exchange, routingKey, 0L);
+    }
+
+    /**
+     * @param delayMs 延迟档位毫秒数，普通发送为 0；补偿按消息表中的交换机与 routing key 重投
+     * @return {@code false} 表示该 messageId 已 SENT 或 MANUAL，调用方应跳过投递
+     */
+    @Transactional
+    public boolean completeBusinessAndSaveOutbox(DemoMessage message, String exchange, String routingKey,
+                                                long delayMs) {
         if (transactionMessageService.alreadySent(message.getMessageId())) {
             return false;
         }
@@ -39,6 +49,6 @@ public class DemoBusinessService {
             log.info("模拟业务已落库，messageId={}, businessId={}",
                     message.getMessageId(), message.getBusinessId());
         }
-        return transactionMessageService.savePending(message, exchange, routingKey, 0L);
+        return transactionMessageService.savePending(message, exchange, routingKey, delayMs);
     }
 }

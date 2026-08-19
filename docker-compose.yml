@@ -25,9 +25,9 @@ services:
       timeout: 3s
       retries: 20
 
-  # 带 delayed 插件；DaoCloud 对该第三方镜像返回 403，故走 Docker Hub。
+  # 延迟走 TTL+DLX，不需要 delayed 插件。
   rabbitmq:
-    image: heidiks/rabbitmq-delayed-message-exchange:3.13.3-management
+    image: docker.m.daocloud.io/library/rabbitmq:3.13-management
     container_name: rabbitmq-demo-rabbitmq
     ports:
       - "25672:5672"

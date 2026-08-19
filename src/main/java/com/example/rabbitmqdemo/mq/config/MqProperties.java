@@ -87,9 +87,18 @@ public class MqProperties {
         }
     }
 
+    public String delayQueueName(long delayMs) {
+        return queue.getDelayPrefix() + "." + delayMs;
+    }
+
+    public String delayRoutingKey(long delayMs) {
+        return routingKey.getDelayPrefix() + "." + delayMs;
+    }
+
     public static class Queue {
         private String biz = "q.demo.biz";
         private String dlq = "q.demo.dlq";
+        private String delayPrefix = "q.demo.delay";
 
         public String getBiz() {
             return biz;
@@ -105,12 +114,21 @@ public class MqProperties {
 
         public void setDlq(String dlq) {
             this.dlq = dlq;
+        }
+
+        public String getDelayPrefix() {
+            return delayPrefix;
+        }
+
+        public void setDelayPrefix(String delayPrefix) {
+            this.delayPrefix = delayPrefix;
         }
     }
 
     public static class RoutingKey {
         private String biz = "demo.event";
         private String dlq = "demo.dlq";
+        private String delayPrefix = "demo.delay";
 
         public String getBiz() {
             return biz;
@@ -126,6 +144,14 @@ public class MqProperties {
 
         public void setDlq(String dlq) {
             this.dlq = dlq;
+        }
+
+        public String getDelayPrefix() {
+            return delayPrefix;
+        }
+
+        public void setDelayPrefix(String delayPrefix) {
+            this.delayPrefix = delayPrefix;
         }
     }
 

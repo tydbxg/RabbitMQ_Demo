@@ -37,7 +37,8 @@ public class DemoMqController {
     }
 
     /**
-     * 延迟发送（rabbitmq_delayed_message_exchange 插件）。
+     * 延迟发送：先落库再异步 Confirm；消息进入 TTL 档位队列，到期经 DLX 进业务队列。
+     * {@code delayMs} 向上取整到 {@code mq.retry.delays-ms}（默认 5s/30s/2m）。
      */
     @PostMapping("/send-delay")
     public ResponseEntity<Map<String, Object>> sendDelay(@RequestBody(required = false) DemoMessage body,

@@ -71,7 +71,7 @@ public class DemoMessageConsumer {
                 idempotentService.release(messageId);
                 acquired = false;
                 handleFailure(message, businessEx);
-                // 已重投到延迟交换机/DLQ 后再 ACK 原消息，避免立即 requeue 造成风暴。
+                // 已重投到延迟队列/DLQ 后再 ACK 原消息，避免立即 requeue 造成风暴。
                 channel.basicAck(deliveryTag, false);
             }
         } catch (Exception ex) {
@@ -104,6 +104,11 @@ public class DemoMessageConsumer {
                 message.getMessageId(), message.getBusinessId(), message.getPayload());
     }
 
+    /**
+     * 处理业务失败：根据重试策略决定是延迟重试还是转入死信队列
+     *
+     * 策略：指数退避重试，达到最大次数后转 DLQ（死信队列）
+     */
     private void handleFailure(DemoMessage message, Exception businessEx) {
         int retryCount = message.getRetryCount();
         if (retryBackoffSupport.canRetry(retryCount)) {

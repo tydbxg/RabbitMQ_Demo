@@ -2,7 +2,8 @@ package com.example.rabbitmqdemo.mq.config;
 
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
-import org.springframework.amqp.core.CustomExchange;
+import org.springframework.amqp.core.Declarable;
+import org.springframework.amqp.core.Declarables;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.QueueBuilder;
@@ -15,8 +16,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 企业级 MQ 拓扑声明（本模板推荐默认实现）。
@@ -31,8 +32,8 @@ import java.util.Map;
  *
  * <p>延迟消息：
  * <ul>
- *   <li>推荐：rabbitmq_delayed_message_exchange 插件</li>
- *   <li>备选-TTL + DLX：无需插件，但延迟档位通常固定</li>
+ *   <li>推荐：TTL + DLX 固定档位队列（无需插件，mandatory 在入队当下有效）</li>
+ *   <li>备选-delayed 插件：任意延迟更干净，但挂起时 mandatory 会误报 NO_ROUTE</li>
  *   <li>备选-DB 扫库调度：可审计/可取消；存在调度延迟与 DB 压力</li>
  * </ul>
  *
@@ -47,8 +48,6 @@ import java.util.Map;
 @EnableConfigurationProperties(MqProperties.class)
 public class RabbitMqTopologyConfig {
 
-    public static final String HEADER_X_DELAY = "x-delay";
-
     private final MqProperties mqProperties;
 
     public RabbitMqTopologyConfig(MqProperties mqProperties) {
@@ -61,14 +60,11 @@ public class RabbitMqTopologyConfig {
     }
 
     /**
-     * 延迟交换机（插件类型 {@code x-delayed-message}）。
-     * {@code x-delayed-type=topic}，延迟/重试消息可复用业务 routing key。
+     * 延迟交换机（direct）。按档位 routing key 投到对应 TTL 队列，到期经 DLX 进业务交换机。
      */
     @Bean
-    public CustomExchange delayExchange() {
-        Map<String, Object> args = new HashMap<String, Object>();
-        args.put("x-delayed-type", "topic");
-        return new CustomExchange(mqProperties.getExchange().getDelay(), "x-delayed-message", true, false, args);
+    public DirectExchange delayExchange() {
+        return new DirectExchange(mqProperties.getExchange().getDelay(), true, false);
     }
 
     @Bean
@@ -92,19 +88,38 @@ public class RabbitMqTopologyConfig {
                 .build();
     }
 
+    /**
+     * 每档一条延迟队列：队列 TTL 到期后死信到业务 topic，routing key 仍为业务键。
+     * 一档一队，避免单队列 per-message TTL 的队头阻塞。
+     */
+    @Bean
+    public Declarables delayQueueTopology(DirectExchange delayExchange) {
+        List<Declarable> declarables = new ArrayList<Declarable>();
+        long[] tiers = mqProperties.getRetry().parseDelaysMs();
+        for (int i = 0; i < tiers.length; i++) {
+            long delayMs = tiers[i];
+            Queue delayQueue = QueueBuilder.durable(mqProperties.delayQueueName(delayMs))
+                    .withArgument("x-queue-type", "quorum")
+                    .withArgument("x-message-ttl", delayMs)
+                    .withArgument("x-dead-letter-exchange", mqProperties.getExchange().getTopic())
+                    .withArgument("x-dead-letter-routing-key", mqProperties.getRoutingKey().getBiz())
+                    .withArgument("x-max-length", mqProperties.getQueueMaxLength())
+                    .withArgument("x-overflow", "reject-publish")
+                    .build();
+            Binding delayBinding = BindingBuilder.bind(delayQueue)
+                    .to(delayExchange)
+                    .with(mqProperties.delayRoutingKey(delayMs));
+            declarables.add(delayQueue);
+            declarables.add(delayBinding);
+        }
+        return new Declarables(declarables);
+    }
+
     @Bean
     public Binding businessTopicBinding(Queue businessQueue, TopicExchange businessTopicExchange) {
         return BindingBuilder.bind(businessQueue)
                 .to(businessTopicExchange)
                 .with(mqProperties.getRoutingKey().getBiz());
-    }
-
-    @Bean
-    public Binding businessDelayBinding(Queue businessQueue, CustomExchange delayExchange) {
-        return BindingBuilder.bind(businessQueue)
-                .to(delayExchange)
-                .with(mqProperties.getRoutingKey().getBiz())
-                .noargs();
     }
 
     @Bean
@@ -124,7 +139,7 @@ public class RabbitMqTopologyConfig {
         RabbitTemplate template = new RabbitTemplate(connectionFactory);
         template.setMessageConverter(messageConverter);
         template.setMandatory(true);
-        // 业务发送与补偿走 CorrelationData Future 的异步 whenComplete；延迟/重试/DLQ 仍同步等待。
+        // 业务发送与补偿走 CorrelationData Future 的异步回调；重试/DLQ 仍同步等待。
         return template;
     }
 }

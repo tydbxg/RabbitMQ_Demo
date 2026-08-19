@@ -1,6 +1,6 @@
-# 发送机制（`DemoMessageProducer.send`）
+# 发送机制（`DemoMessageProducer.send` / `sendDelay`）
 
-只讲普通发送。延迟 / 重试 / DLQ 不走这条链路。
+普通发送与延迟发送走同一套：先落库再异步 Confirm。消费端重试 / DLQ 不走这条链路。
 
 ## 保证什么
 
@@ -33,12 +33,14 @@ prepareIds
 
 | 类 | 职责 |
 |---|---|
-| `DemoMessageProducer.send` | 编排：先落库，再异步 Confirm |
+| `DemoMessageProducer.send` / `sendDelay` | 编排：先落库，再异步 Confirm；延迟发送投 TTL 档位队列（routing key `demo.delay.{ttl}`） |
 | `DemoBusinessService` | 业务单 + 消息表同一事务 |
 | `TransactionMessageService` | PENDING / SENT / MANUAL |
 | `TransactionMessageCompensator` | 每 10s 扫超时 PENDING 重投 |
 
-入口：`POST /api/demo/send`。
+入口：`POST /api/demo/send`；延迟：`POST /api/demo/send-delay`（`delayMs` 向上取整到 5s/30s/2m）。
+
+延迟消息立即进入 `q.demo.delay.{ttl}`，到期经 DLX 转到 `ex.demo.topic` / `q.demo.biz`。入队当下即可 mandatory，ack 且可路由标 SENT。
 
 ## 调用约定
 

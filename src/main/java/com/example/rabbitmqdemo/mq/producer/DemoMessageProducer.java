@@ -2,9 +2,9 @@ package com.example.rabbitmqdemo.mq.producer;
 
 import com.example.rabbitmqdemo.mq.business.DemoBusinessService;
 import com.example.rabbitmqdemo.mq.config.MqProperties;
-import com.example.rabbitmqdemo.mq.config.RabbitMqTopologyConfig;
 import com.example.rabbitmqdemo.mq.model.DemoMessage;
 import com.example.rabbitmqdemo.mq.outbox.TransactionMessageService;
+import com.example.rabbitmqdemo.mq.support.DelayTierSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.MessageDeliveryMode;
@@ -22,8 +22,9 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>推荐：模拟业务与本地消息表同一事务提交，再异步 Confirm 投递。补偿只扫超过 Confirm
  * 超时仍为 PENDING 的记录。ack 且可路由后标 SENT；nack 保持 PENDING；不可路由标 MANUAL。
+ * 普通发送与延迟发送都走这套。
  *
- * <p>延迟 / 重试 / DLQ 仍走同步 Confirm：消费端需在 Broker 确认后再 ACK 原消息。
+ * <p>消费端重试 / DLQ 仍走同步 Confirm：需在 Broker 确认后再 ACK 原消息。
  */
 @Service
 public class DemoMessageProducer {
@@ -34,15 +35,18 @@ public class DemoMessageProducer {
     private final MqProperties mqProperties;
     private final TransactionMessageService transactionMessageService;
     private final DemoBusinessService demoBusinessService;
+    private final DelayTierSupport delayTierSupport;
 
     public DemoMessageProducer(RabbitTemplate rabbitTemplate,
                                MqProperties mqProperties,
                                TransactionMessageService transactionMessageService,
-                               DemoBusinessService demoBusinessService) {
+                               DemoBusinessService demoBusinessService,
+                               DelayTierSupport delayTierSupport) {
         this.rabbitTemplate = rabbitTemplate;
         this.mqProperties = mqProperties;
         this.transactionMessageService = transactionMessageService;
         this.demoBusinessService = demoBusinessService;
+        this.delayTierSupport = delayTierSupport;
         this.rabbitTemplate.setReturnsCallback(this::onMessageReturned);
     }
 
@@ -62,26 +66,28 @@ public class DemoMessageProducer {
     }
 
     public DemoMessage sendDelay(DemoMessage message, long delayMs) {
+        // 1. 补齐 messageId / businessId，保证投递与补偿记账使用同一身份
         prepareIds(message);
-        MessagePostProcessor delayHeader = msg -> {
-            msg.getMessageProperties().setHeader(RabbitMqTopologyConfig.HEADER_X_DELAY, delayMs);
-            msg.getMessageProperties().setDeliveryMode(MessageDeliveryMode.PERSISTENT);
-            return msg;
-        };
-        publishWithConfirm(mqProperties.getExchange().getDelay(), mqProperties.getRoutingKey().getBiz(), message, delayHeader);
+        long tierMs = delayTierSupport.resolveTierMs(delayMs);
+        String exchange = mqProperties.getExchange().getDelay();
+        String routingKey = delayTierSupport.routingKey(delayMs);
+        log.info("延迟发送映射档位 delayMs={} → {}ms, routingKey={}", delayMs, tierMs, routingKey);
+        // 2. 同一事务写模拟业务单 + 消息表并提交（含 delay_ms）。已 SENT / MANUAL 则跳过。
+        if (!demoBusinessService.completeBusinessAndSaveOutbox(message, exchange, routingKey, tierMs)) {
+            log.info("消息已投递成功，跳过重复发送，messageId={}", message.getMessageId());
+            return message;
+        }
+        // 3. 投 TTL 延迟队列；入队当下 mandatory 有效，ack 且可路由标 SENT
+        publishAsyncConfirm(exchange, routingKey, message, null, true);
         return message;
     }
 
     /**
-     * 失败退避重试时的内部重投（同样走延迟交换机）。
+     * 失败退避重试时的内部重投（TTL+DLX 延迟队列）。
      */
     public void sendRetry(DemoMessage message, long delayMs) {
-        MessagePostProcessor delayHeader = msg -> {
-            msg.getMessageProperties().setHeader(RabbitMqTopologyConfig.HEADER_X_DELAY, delayMs);
-            msg.getMessageProperties().setDeliveryMode(MessageDeliveryMode.PERSISTENT);
-            return msg;
-        };
-        publishWithConfirm(mqProperties.getExchange().getDelay(), mqProperties.getRoutingKey().getBiz(), message, delayHeader);
+        publishWithConfirm(mqProperties.getExchange().getDelay(),
+                delayTierSupport.routingKey(delayMs), message, null);
     }
 
     public void sendToDlq(DemoMessage message) {
@@ -89,18 +95,10 @@ public class DemoMessageProducer {
     }
 
     /**
-     * 补偿任务重投：异步 Confirm，ack 后标 SENT；失败不再插入新行，由回调更新原记录。
+     * 补偿任务重投：异步 Confirm，ack 后标 SENT。延迟消息表中已是档位 routing key，直接重投即可。
      */
-    public void republishForCompensate(DemoMessage message, String exchange, String routingKey, long delayMs) {
-        MessagePostProcessor postProcessor = null;
-        if (delayMs > 0) {
-            postProcessor = msg -> {
-                msg.getMessageProperties().setHeader(RabbitMqTopologyConfig.HEADER_X_DELAY, delayMs);
-                msg.getMessageProperties().setDeliveryMode(MessageDeliveryMode.PERSISTENT);
-                return msg;
-            };
-        }
-        publishAsyncConfirm(exchange, routingKey, message, postProcessor, true);
+    public void republishForCompensate(DemoMessage message, String exchange, String routingKey) {
+        publishAsyncConfirm(exchange, routingKey, message, null, true);
     }
 
     private void publishAsyncConfirm(String exchange,
